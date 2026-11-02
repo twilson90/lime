@@ -121,7 +121,8 @@ namespace lime {
 			if (flags & WINDOW_FLAG_HW_AA_HIRES) {
 
 				SDL_GL_SetAttribute (SDL_GL_MULTISAMPLEBUFFERS, true);
-				SDL_GL_SetAttribute (SDL_GL_MULTISAMPLESAMPLES, 4);
+				// SDL_GL_SetAttribute (SDL_GL_MULTISAMPLESAMPLES, 4);
+				SDL_GL_SetAttribute (SDL_GL_MULTISAMPLESAMPLES, 16);
 
 			} else if (flags & WINDOW_FLAG_HW_AA) {
 

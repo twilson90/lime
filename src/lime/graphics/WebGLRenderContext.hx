@@ -72,7 +72,7 @@ import lime.utils.Float32Array;
 	stencilMaskSeparate, stencilOp, stencilOpSeparate, texParameterf, texParameteri, uniform1f, uniform1fv, uniform1i, uniform1iv, uniform2f, uniform2fv,
 	uniform2i, uniform2iv, uniform3f, uniform3fv, uniform3i, uniform3iv, uniform4f, uniform4fv, uniform4i, uniform4iv, useProgram, validateProgram,
 	vertexAttrib1f, vertexAttrib1fv, vertexAttrib2f, vertexAttrib2fv, vertexAttrib3f, vertexAttrib3fv, vertexAttrib4f, vertexAttrib4fv, vertexAttribPointer,
-	viewport)
+	viewport, blitFramebuffer, READ_FRAMEBUFFER, DRAW_FRAMEBUFFER)
 @:transitive
 abstract WebGLRenderContext(WebGL2RenderContext)
 {
