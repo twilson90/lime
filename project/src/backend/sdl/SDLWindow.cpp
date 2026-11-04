@@ -123,21 +123,25 @@ namespace lime {
 
 				}
 
-				if (flags & WINDOW_FLAG_HW_AA_HIRES) {
-
-					attribs[i++] = GLX_SAMPLE_BUFFERS;
-					attribs[i++] = 1;
-					attribs[i++] = GLX_SAMPLES;
-					attribs[i++] = 4;
-
-				} else if (flags & WINDOW_FLAG_HW_AA) {
-
-					attribs[i++] = GLX_SAMPLE_BUFFERS;
-					attribs[i++] = 1;
-					attribs[i++] = GLX_SAMPLES;
-					attribs[i++] = 2;
-
+				int msaaSamples = 0;
+				const char* msaaHint = SDL_GetHint ("LIME_MSAA_SAMPLES");
+				if (msaaHint && msaaHint[0] != '\0') {
+					msaaSamples = SDL_atoi (msaaHint);
+					if (msaaSamples < 0) msaaSamples = 0;
+					if (msaaSamples > 64) msaaSamples = 64;
 				}
+
+				if (msaaSamples > 0) {
+					attribs[i++] = GLX_SAMPLE_BUFFERS; attribs[i++] = 1;
+					attribs[i++] = GLX_SAMPLES;        attribs[i++] = msaaSamples;
+				} else if (flags & WINDOW_FLAG_HW_AA_HIRES) {
+					attribs[i++] = GLX_SAMPLE_BUFFERS; attribs[i++] = 1;
+					attribs[i++] = GLX_SAMPLES;        attribs[i++] = 4;
+				} else if (flags & WINDOW_FLAG_HW_AA) {
+					attribs[i++] = GLX_SAMPLE_BUFFERS; attribs[i++] = 1;
+					attribs[i++] = GLX_SAMPLES;        attribs[i++] = 2;
+				}
+
 
 				attribs[i++] = None;
 
@@ -580,17 +584,23 @@ namespace lime {
 
 				}
 
-				if (flags & WINDOW_FLAG_HW_AA_HIRES) {
-					
-					SDL_GL_SetAttribute (SDL_GL_MULTISAMPLEBUFFERS, true);
-					// SDL_GL_SetAttribute (SDL_GL_MULTISAMPLESAMPLES, 4);
+				int msaaSamples = 0;
+				const char* msaaHint = SDL_GetHint ("LIME_MSAA_SAMPLES");
+				if (msaaHint && msaaHint[0] != '\0') {
+					msaaSamples = SDL_atoi (msaaHint);
+					if (msaaSamples < 0) msaaSamples = 0;
+					if (msaaSamples > 64) msaaSamples = 64;
+				}
+
+				if (msaaSamples > 0) {
+					SDL_GL_SetAttribute (SDL_GL_MULTISAMPLEBUFFERS, 1);
+					SDL_GL_SetAttribute (SDL_GL_MULTISAMPLESAMPLES, msaaSamples);
+				} else if (flags & WINDOW_FLAG_HW_AA_HIRES) {
+					SDL_GL_SetAttribute (SDL_GL_MULTISAMPLEBUFFERS, 1);
 					SDL_GL_SetAttribute (SDL_GL_MULTISAMPLESAMPLES, 16);
-
 				} else if (flags & WINDOW_FLAG_HW_AA) {
-
-					SDL_GL_SetAttribute (SDL_GL_MULTISAMPLEBUFFERS, true);
+					SDL_GL_SetAttribute (SDL_GL_MULTISAMPLEBUFFERS, 1);
 					SDL_GL_SetAttribute (SDL_GL_MULTISAMPLESAMPLES, 2);
-
 				}
 
 				if (flags & (WINDOW_FLAG_COLOR_DEPTH_32_BIT | WINDOW_FLAG_TRANSPARENT)) {

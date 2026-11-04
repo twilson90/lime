@@ -117,6 +117,16 @@ class NativeWindow
 			flags |= cast WindowFlags.WINDOW_FLAG_HW_AA;
 		}
 
+		// Propagate the exact antialiasing value to the C++ side so it isn't
+		// squashed into the two HW_AA / HW_AA_HIRES presets. Only if the user
+		// hasn't already set it externally.
+		#if cpp
+		if (contextAttributes.antialiasing >= 2 && Sys.getEnv("LIME_MSAA_SAMPLES") == null)
+		{
+			Sys.putEnv("LIME_MSAA_SAMPLES", Std.string(contextAttributes.antialiasing));
+		}
+		#end
+
 		if (contextAttributes.colorDepth == 32) flags |= cast WindowFlags.WINDOW_FLAG_COLOR_DEPTH_32_BIT;
 		if (contextAttributes.depth) flags |= cast WindowFlags.WINDOW_FLAG_DEPTH_BUFFER;
 
