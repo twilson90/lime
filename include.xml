@@ -30,6 +30,8 @@
 	<define name="lime-webgl" if="html5" />
 	<haxedef name="lime_sdl_sound" if="native" />
 
+	<haxedef name="lime_openal_experimental"/>
+
 	<define name="no-typedarray-inline" if="cs" />
 	<haxedef name="no-compilation" />
 
