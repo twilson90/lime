@@ -255,6 +255,122 @@ class ImageRegionTest extends Test
 		}
 	}
 
+	public function testGetColorBoundsRectFindsWhatAScanOfEveryPixelFinds():Void
+	{
+		// with masks of the alpha alone, of one channel and of all four, on images
+		// that hold nothing, a few pixels or many, alone in their buffer or a part of it
+		var masks = [0xFF000000, 0xFFFFFFFF, 0x00FFFFFF, 0x0000FF00, 0x000000FF, 0];
+		var seed = 7;
+
+		function next(n:Int):Int
+		{
+			seed = (seed * 1103515245 + 12345) & 0x7FFFFFFF;
+			return (seed >> 8) % n;
+		}
+
+		for (round in 0...240)
+		{
+			var buffer = create(1 + next(12), 1 + next(12), 0, FORMATS[next(FORMATS.length)], next(2) == 0);
+			var filled = next(4);
+
+			for (y in 0...buffer.height)
+			{
+				for (x in 0...buffer.width)
+				{
+					if (filled > 0 && next(filled == 1 ? 9 : 2) == 0)
+					{
+						poke(buffer, x, y, (next(256) << 24) | (next(256) << 16) | (next(256) << 8) | next(256));
+					}
+				}
+			}
+
+			var image = buffer;
+
+			if (next(3) == 0)
+			{
+				var x = next(buffer.width), y = next(buffer.height);
+				image = new Image(buffer.buffer, x, y, 1 + next(buffer.width - x), 1 + next(buffer.height - y), null, DATA);
+			}
+
+			var mask = masks[next(masks.length)];
+			var color = switch (next(3))
+			{
+				case 0: 0;
+				case 1: mask & (next(256) * 0x01010101);
+				default: image.getPixel32(next(image.width), next(image.height), ARGB32);
+			}
+			var findColor = next(2) == 0;
+
+			var left = image.width, top = image.height, right = -1, bottom = -1;
+
+			for (y in 0...image.height)
+			{
+				for (x in 0...image.width)
+				{
+					var hit = (image.getPixel32(x, y, ARGB32) & mask) == color;
+
+					if (hit == findColor)
+					{
+						if (x < left) left = x;
+						if (x > right) right = x;
+						if (y < top) top = y;
+						if (y > bottom) bottom = y;
+					}
+				}
+			}
+
+			var rect = image.getColorBoundsRect(mask, color, findColor, ARGB32);
+			var message = "round " + round + ", mask " + StringTools.hex(mask, 8) + ", color " + StringTools.hex(color, 8) + ", " + image.width + "x" + image.height;
+
+			if (right < 0)
+			{
+				Assert.isTrue(rect == null || (rect.width == 0 && rect.height == 0), message);
+			}
+			else
+			{
+				assertRect(left, top, right - left + 1, bottom - top + 1, rect, message);
+			}
+		}
+	}
+
+	// resize() took an image that is a window into a larger buffer for the whole buffer: it sampled from the
+	// buffer's start, with the image's width as the stride, and gave the result to the buffer, so every other
+	// image over it showed the resized pixels (#2645). The window's own pixels are scaled, into a buffer of its
+	// own, and the image it was a window into keeps its pixels
+	public function testResizingAnImageInALargerBufferScalesOnlyItsOwnPixels():Void
+	{
+		var parent = new Image(null, 0, 0, 5, 4, 0);
+		for (y in 0...4) for (x in 0...5) parent.setPixel32(x, y, (x >= 1 && x < 3 && y >= 1 && y < 3) ? RED : WHITE, ARGB32);
+		var before = [for (y in 0...4) for (x in 0...5) parent.getPixel32(x, y, ARGB32)];
+
+		var image = new Image(parent.buffer, 1, 1, 2, 2, null, parent.type);
+		image.resize(4, 4);
+
+		Assert.equals(4, image.width);
+		Assert.equals(4, image.height);
+		Assert.same([for (i in 0...16) hex(RED)], [for (y in 0...4) for (x in 0...4) hex(image.getPixel32(x, y, ARGB32))], "the resized window isn't its own red pixels");
+		Assert.equals(5, parent.buffer.width, "the buffer the window was over was replaced");
+		if (parent.buffer.width == 5) Assert.same(before.map(hex), [for (y in 0...4) for (x in 0...5) hex(parent.getPixel32(x, y, ARGB32))], "the image the window was over changed");
+	}
+
+	// And to the size of the buffer it is a window into, which resize() took as a size it already had, so it did
+	// nothing to the pixels and the window became the whole buffer (#2645)
+	public function testResizingAnImageInALargerBufferToTheBuffersSizeScalesItsOwnPixels():Void
+	{
+		var parent = new Image(null, 0, 0, 5, 4, 0);
+		for (y in 0...4) for (x in 0...5) parent.setPixel32(x, y, (x >= 1 && x < 3 && y >= 1 && y < 3) ? RED : WHITE, ARGB32);
+		var before = [for (y in 0...4) for (x in 0...5) parent.getPixel32(x, y, ARGB32)];
+
+		var image = new Image(parent.buffer, 1, 1, 2, 2, null, parent.type);
+		image.resize(5, 4);
+
+		Assert.equals(5, image.width);
+		Assert.equals(4, image.height);
+		Assert.same([for (i in 0...20) hex(RED)], [for (y in 0...4) for (x in 0...5) hex(image.getPixel32(x, y, ARGB32))],
+			"the window resized to its buffer's size isn't its own red pixels");
+		Assert.same(before.map(hex), [for (y in 0...4) for (x in 0...5) hex(parent.getPixel32(x, y, ARGB32))], "the image the window was over changed");
+	}
+
 	public function testResizeChangesTheSizeOfTheImageAndItsBuffer():Void
 	{
 		var image = create(4, 4, 0xFF336699);

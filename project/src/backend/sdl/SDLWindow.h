@@ -62,6 +62,7 @@ namespace lime {
 			virtual void SetMaximumSize (int width, int height);
 			virtual bool SetBorderless (bool borderless);
 			virtual void SetCursor (Cursor cursor);
+			virtual bool SetCustomCursor (ImageBuffer *imageBuffer, int hotSpotX, int hotSpotY);
 			virtual void SetDisplayMode (DisplayMode* displayMode);
 			virtual bool SetFullscreen (bool fullscreen);
 			virtual void SetIcon (ImageBuffer *imageBuffer);
@@ -88,7 +89,9 @@ namespace lime {
 			virtual void GetVulkanDrawableSize (int* width, int* height);
 			virtual bool GetVulkanInstanceExtensions (unsigned int* count, const char** names);
 			virtual void* GetVulkanInstanceProcAddr ();
-			virtual void NoteVulkanPresent ();
+			virtual void NoteVulkanPresent (bool paced = true);
+			virtual void EnterVulkanSwap ();
+			virtual void ExitVulkanSwap ();
 			SDL_Renderer* sdlRenderer;
 			SDL_Texture* sdlTexture;
 			SDL_Window* sdlWindow;
@@ -96,6 +99,7 @@ namespace lime {
 		private:
 
 			void CreateOpenGLContext ();
+			void DestroyWindowIcon ();
 
 			int activeSwapInterval;
 			SDL_GLContext context;
@@ -105,6 +109,7 @@ namespace lime {
 			int requestedVSyncMode;
 			bool transparent;
 			bool useVulkan;
+			void* windowIcon;
 
 	};
 

@@ -1,4 +1,6 @@
 import haxe.PosInfos;
+import haxe.io.Bytes;
+import haxe.io.BytesOutput;
 import hxp.Path;
 import lime.tools.IOSHelper;
 import sys.io.File;
@@ -115,15 +117,107 @@ class IOSOutputTest extends Test
 		Assert.isFalse(lime.tools.IOSHelper.buildsArm64Simulator("toolstest-oldhxcpp"));
 	}
 
+	// On an Apple silicon Mac, where the simulator would otherwise be arm64. The tools tests run on
+	// Linux, where useArm64Simulator is false without -arm64 whatever the flags, so the host's answer
+	// is set where IOSHelper keeps it, or this passes with the x86_64 check removed (#2691)
 	public function testX86_64CanBeAskedForInsteadOfTheArm64Simulator():Void
 	{
-		var project = fixture.parse('<project>
-			<app main="Main" file="MyApplication" />
-		</project>');
-		project.targetFlags.set("simulator", "");
+		var project = arm64SimulatorProject(true);
 		project.targetFlags.set("x86_64", "");
 
-		Assert.isFalse(lime.tools.IOSHelper.useArm64Simulator(project));
+		onAppleSiliconMac(function() Assert.isFalse(IOSHelper.useArm64Simulator(project)));
+	}
+
+	// The decision #2398 added, in the cases where it gives an arm64 simulator build (#2691)
+	public function testAnAppleSiliconMacBuildsTheSimulatorForArm64():Void
+	{
+		var project = arm64SimulatorProject(true);
+
+		onAppleSiliconMac(function() Assert.isTrue(IOSHelper.useArm64Simulator(project), "an Apple silicon Mac with libhxcpp and arm64 simulator ndlls"));
+	}
+
+	public function testArm64AskedForOnAnotherHostBuildsTheSimulatorForArm64():Void
+	{
+		var project = arm64SimulatorProject(true);
+		project.targetFlags.set("arm64", "");
+
+		onAppleSiliconMac(function() Assert.isTrue(IOSHelper.useArm64Simulator(project)), false);
+	}
+
+	public function testAnNdllWithoutAnArm64SimulatorLibraryKeepsTheSimulatorOnX86_64():Void
+	{
+		var project = arm64SimulatorProject(false);
+
+		onAppleSiliconMac(function() Assert.isFalse(IOSHelper.useArm64Simulator(project)));
+	}
+
+	public function testAnHxcppThatCannotBuildForTheArm64SimulatorKeepsItOnX86_64():Void
+	{
+		var project = arm64SimulatorProject(true, "toolstest-oldhxcpp");
+
+		onAppleSiliconMac(function() Assert.isFalse(IOSHelper.useArm64Simulator(project)));
+	}
+
+	// A static library built for devices can't be linked into an arm64 simulator build, so that is
+	// only made when -arm64 asks for it
+	public function testAStaticLibraryDependencyKeepsTheSimulatorOnX86_64UnlessArm64IsAskedFor():Void
+	{
+		var project = arm64SimulatorProject(true, "toolstest-newhxcpp", '<dependency path="libvendor.a" />');
+
+		onAppleSiliconMac(function()
+		{
+			Assert.isFalse(IOSHelper.useArm64Simulator(project), "a .a dependency without -arm64");
+			project.targetFlags.set("arm64", "");
+			Assert.isTrue(IOSHelper.useArm64Simulator(project), "a .a dependency with -arm64");
+		});
+	}
+
+	/**
+		A simulator project built with `hxcpp`, one of the two hxcpp fixtures, and an ndll from an
+		extension, which has an arm64 simulator library or not.
+	**/
+	private function arm64SimulatorProject(ndllHasArm64Simulator:Bool, hxcpp:String = "toolstest-newhxcpp", extra:String = ""):lime.tools.HXProject
+	{
+		fixture.addHaxelib("toolstest-newhxcpp", "<project />", [
+			"toolchain/finish-setup.xml" => '<xml><set name="LIBEXTRA" value=".iphonesim-arm64" if="HXCPP_ARM64"/></xml>'
+		]);
+		fixture.addHaxelib("toolstest-oldhxcpp", "<project />", [
+			"toolchain/finish-setup.xml" => '<xml><set name="LIBEXTRA" value=".iphonesim-64" if="iphonesim"/></xml>'
+		]);
+
+		var files = ["ndll/iPhone/libtoolstest-native.iphoneos-64.a" => ""];
+		if (ndllHasArm64Simulator) files.set("ndll/iPhone/libtoolstest-native.iphonesim-arm64.a", "");
+		fixture.addHaxelib("toolstest-extension", '<project><ndll name="toolstest-native" /></project>', files);
+
+		var project = fixture.parse('<project>
+			<app main="Main" file="MyApplication" />
+			<config:cpp buildLibrary="' + hxcpp + '" />
+			<haxelib name="toolstest-extension" />
+			' + extra + '
+		</project>');
+		project.targetFlags.set("simulator", "");
+
+		Assert.equals(1, project.ndlls.length, "the extension's ndll wasn't added");
+		return project;
+	}
+
+	// Runs `test` with IOSHelper taking the host as an Apple silicon Mac, or as another host
+	private static function onAppleSiliconMac(test:Void->Void, appleSilicon:Bool = true):Void
+	{
+		var previous = @:privateAccess IOSHelper.appleSiliconMac;
+		@:privateAccess IOSHelper.appleSiliconMac = appleSilicon;
+
+		try
+		{
+			test();
+		}
+		catch (e:Dynamic)
+		{
+			@:privateAccess IOSHelper.appleSiliconMac = previous;
+			throw e;
+		}
+
+		@:privateAccess IOSHelper.appleSiliconMac = previous;
 	}
 
 	public function testThePrivacyManifestDeclaresTheAPIsLimeUses():Void
@@ -144,6 +238,19 @@ class IOSOutputTest extends Test
 		var phase = project.substring(project.indexOf("/* Begin PBXResourcesBuildPhase section */"), project.indexOf("/* End PBXResourcesBuildPhase section */"));
 		Assert.isTrue(phase.indexOf("PrivacyInfo.xcprivacy in Resources") > -1, "the privacy manifest is not among the application's resources");
 		Assert.isTrue(project.indexOf('path = "MyApplication/PrivacyInfo.xcprivacy"') > -1);
+	}
+
+	// The Xcode project names the assets folder among the application's resources, and Xcode 27
+	// fails a build whose folder isn't there, so it is made even when there are no assets to copy
+	public function testTheAssetsFolderIsThereWithNoAssets():Void
+	{
+		output.update('<project>
+			<app main="Main" file="MyApplication" />
+		</project>');
+
+		Assert.isTrue(output.read(XCODE_PROJECT).indexOf('path = "MyApplication/assets"') > -1, "the Xcode project does not name the assets folder");
+		Assert.isTrue(output.exists("MyApplication/assets"), "the assets folder the Xcode project names is not there");
+		Assert.isTrue(sys.FileSystem.isDirectory(output.path("MyApplication/assets")), "the assets folder is not a folder");
 	}
 
 	// <config:ios privacy-accessed-api="NSPrivacyAccessedAPICategoryUserDefaults CA92.1" />
@@ -236,6 +343,36 @@ class IOSOutputTest extends Test
 		assertLinksSecurityOnce(output.read(XCODE_PROJECT));
 	}
 
+	// App Store Connect turns down an App Store icon with an alpha channel, so the update step draws it
+	// over white (#2479). IconHelperTest covers createOpaqueIcon, but nothing ran the update that uses
+	// it, so going back to createIcon there passed (#2698). Drawing takes Lime's native library: test-native.hxml
+	public function testTheAppStoreIconHasNoAlphaChannel():Void
+	{
+		if (Fixture.skipWithoutIcons()) return;
+
+		fixture.writePNG("icon.png", 1024);
+
+		output.update('<project>
+			<app main="Main" file="MyApplication" />
+			<icon path="icon.png" />
+		</project>');
+
+		var file = output.path("MyApplication/Images.xcassets/AppIcon.appiconset/Icon-Marketing.png");
+		Assert.isTrue(sys.FileSystem.exists(file), "no App Store icon was written");
+		if (!sys.FileSystem.exists(file)) return;
+
+		var input = File.read(file);
+		var header = format.png.Tools.getHeader(new format.png.Reader(input).read());
+		input.close();
+
+		Assert.equals(1024, header.width);
+		switch (header.color)
+		{
+			case ColTrue(alpha), ColGrey(alpha): Assert.isFalse(alpha, "the App Store icon has an alpha channel");
+			case ColIndexed: Assert.pass();
+		}
+	}
+
 	// The provisioning profile gives get-task-allow, true for development and false for
 	// distribution, and an entitlement of the application's own that set it true kept a build
 	// from being signed for distribution (#1335)
@@ -311,6 +448,65 @@ class IOSOutputTest extends Test
 		Adds a haxelib named `name` that stands for an hxcpp, with the TLS build file in
 		tests/tools/fixtures/hxcpp-ssl named `sslBuildFixture`.
 	**/
+	// A framework of the project's own that asks to be embedded is copied into the app, where it is
+	// found at run time, when it is dynamic (#1944). A static one is linked into the app instead.
+	public function testADynamicFrameworkThatAsksToBeEmbeddedIsCopiedIntoTheApp():Void
+	{
+		writeBinary("Frameworks/Dynamic.framework/Dynamic", machO(6));
+		writeBinary("Frameworks/Universal.framework/Universal", universal(machO(6)));
+		writeBinary("Frameworks/Shared.xcframework/ios-arm64/Shared.framework/Shared", machO(6));
+		writeBinary("Frameworks/Static.framework/Static", archive());
+		writeBinary("Frameworks/Unasked.framework/Unasked", machO(6));
+
+		output.update('<project>
+			<app main="Main" file="MyApplication" />
+			<dependency path="Frameworks/Dynamic.framework" embed="true" />
+			<dependency path="Frameworks/Universal.framework" embed="true" />
+			<dependency path="Frameworks/Shared.xcframework" embed="true" />
+			<dependency path="Frameworks/Static.framework" embed="true" />
+			<dependency path="Frameworks/Unasked.framework" />
+		</project>');
+
+		var xcode = output.read(XCODE_PROJECT);
+		var phase = section(xcode, "PBXCopyFilesBuildPhase");
+
+		Assert.isTrue(phase.indexOf("name = \"Embed Frameworks\";") > -1, "there is no Embed Frameworks phase");
+		Assert.isTrue(phase.indexOf("dstSubfolderSpec = 10;") > -1, "the phase doesn't copy into the app's Frameworks folder");
+		Assert.equals(1, count(xcode, "isa = PBXCopyFilesBuildPhase;"));
+
+		for (name in ["Dynamic.framework", "Universal.framework", "Shared.xcframework"])
+		{
+			Assert.isTrue(phase.indexOf(name + " in Embed Frameworks") > -1, name + " is not embedded");
+			Assert.isTrue(lineWith(xcode, name + " in Embed Frameworks */ = {isa = PBXBuildFile;").indexOf("CodeSignOnCopy") > -1, name + " is not signed as it is copied");
+		}
+
+		for (name in ["Static.framework", "Unasked.framework"])
+		{
+			Assert.equals(-1, xcode.indexOf(name + " in Embed Frameworks"), name + " is embedded");
+			Assert.isTrue(xcode.indexOf(name + " in Frameworks") > -1, name + " is not linked");
+		}
+
+		var buildPhases = xcode.substring(xcode.indexOf("buildPhases = ("), xcode.indexOf("buildRules = ("));
+		Assert.isTrue(buildPhases.indexOf("/* Embed Frameworks */,") > -1, "the phase isn't one of the application's build phases");
+		// The debug and release configurations each look for frameworks in the app
+		Assert.equals(2, count(xcode, "\"@executable_path/Frameworks\""));
+	}
+
+	public function testWithNothingToEmbedTheProjectIsLeftAsItWas():Void
+	{
+		writeBinary("Frameworks/Static.framework/Static", archive());
+
+		output.update('<project>
+			<app main="Main" file="MyApplication" />
+			<dependency path="Frameworks/Static.framework" embed="true" />
+		</project>');
+
+		var xcode = output.read(XCODE_PROJECT);
+		Assert.equals(-1, xcode.indexOf("PBXCopyFilesBuildPhase"));
+		Assert.equals(-1, xcode.indexOf("LD_RUNPATH_SEARCH_PATHS"));
+		Assert.equals(-1, xcode.indexOf("Embed Frameworks"));
+	}
+
 	private function addHxcpp(name:String, sslBuildFixture:String):Void
 	{
 		fixture.addHaxelib(name, "<project />", ["src/hx/libs/ssl/Build.xml" => sslBuild(sslBuildFixture)]);
@@ -395,5 +591,45 @@ class IOSOutputTest extends Test
 	private static function sslBuild(name:String):String
 	{
 		return File.getContent(Path.combine(LimeRepo.path(), "tests/tools/fixtures/hxcpp-ssl/" + name + ".xml"));
+	}
+
+	private function writeBinary(file:String, bytes:Bytes):Void
+	{
+		File.saveBytes(fixture.write(file, ""), bytes);
+	}
+
+	// The 64-bit Mach-O header of an arm64 binary of the given file type, where 6 is a dynamic library
+	private static function machO(fileType:Int):Bytes
+	{
+		var output = new BytesOutput();
+		output.bigEndian = false;
+		for (value in [0xFEEDFACF, 0x0100000C, 0, fileType, 0, 0, 0, 0])
+		{
+			output.writeInt32(value);
+		}
+		return output.getBytes();
+	}
+
+	// A universal binary holding one architecture, at an offset of 4096 bytes
+	private static function universal(slice:Bytes):Bytes
+	{
+		var output = new BytesOutput();
+		output.bigEndian = true;
+		for (value in [0xCAFEBABE, 1, 0x0100000C, 0, 4096, slice.length, 12])
+		{
+			output.writeInt32(value);
+		}
+		while (output.length < 4096)
+		{
+			output.writeByte(0);
+		}
+		output.write(slice);
+		return output.getBytes();
+	}
+
+	// A static library, an ar archive
+	private static function archive():Bytes
+	{
+		return Bytes.ofString("!<arch>\n");
 	}
 }

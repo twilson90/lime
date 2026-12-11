@@ -335,6 +335,7 @@ class FlashWindow
 		var deltaTime = currentTime - cacheTime;
 		cacheTime = currentTime;
 
+		parent.application.frameDeltaTime = deltaTime;
 		parent.application.onUpdate.dispatch(deltaTime);
 		parent.onRender.dispatch(parent.context);
 	}
@@ -571,6 +572,8 @@ class FlashWindow
 					case TEXT: FlashMouseCursor.IBEAM;
 					case WAIT: FlashMouseCursor.ARROW;
 					case WAIT_ARROW: FlashMouseCursor.ARROW;
+					// Flash has no such cursor
+					case NOT_ALLOWED: FlashMouseCursor.ARROW;
 					default: FlashMouseCursor.AUTO;
 				}
 			}
@@ -579,6 +582,11 @@ class FlashWindow
 		}
 
 		return cursor;
+	}
+
+	public function setCustomCursor(image:Image, hotSpotX:Int, hotSpotY:Int):Bool
+	{
+		return false;
 	}
 
 	public function setDisplayMode(value:DisplayMode):DisplayMode

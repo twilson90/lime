@@ -18,6 +18,7 @@ import lime.system.CFFI;
 import lime.system.Clipboard;
 import lime.system.Display;
 import lime.system.DisplayMode;
+import lime.system.GeolocationPosition;
 import lime.system.JNI;
 import lime.system.Orientation;
 import lime.system.Sensor;
@@ -75,6 +76,7 @@ class NativeApplication
 	private var dragEventInfo = new DragEventInfo();
 	private var dropEventInfo = new DropEventInfo();
 	private var gamepadEventInfo = new GamepadEventInfo();
+	private var geolocationEventInfo = new GeolocationEventInfo();
 	private var joystickEventInfo = new JoystickEventInfo();
 	private var keyEventInfo = new KeyEventInfo();
 	private var localSocketEventInfo = new LocalSocketEventInfo();
@@ -85,7 +87,9 @@ class NativeApplication
 		Whether a window allows high DPI, which Windows is told as the application
 		is created, before any window is. Set by ApplicationMain.
 	**/
-	@:noCompletion private static var __allowHighDPI:Bool = false;
+	// Set by the tools' define for a window that allows high DPI, whichever template the project uses (#2606), and still
+	// by Lime's own template for projects built with older tools
+	@:noCompletion private static var __allowHighDPI:Bool = #if lime_allow_high_dpi true #else false #end;
 
 	// TODO: Fold these update hooks into one list when a third subsystem needs one
 	/**
@@ -95,12 +99,35 @@ class NativeApplication
 	@:noCompletion private static var __updateWebSockets:Void->Void = null;
 
 	/**
+		The milliseconds until the WebSockets are next to be polled: 0 while any
+		WebSocket or server is open, as they are polled each frame, or infinity
+		with none. With an idle frame rate the loop comes back for them then.
+	**/
+	@:noCompletion private static var __webSocketsPollDelay:Void->Float = null;
+
+	/**
 		Delivers what every WebView reported, once a frame. Set by NativeWebView
 		once there is one, so an application without any compiles none of it.
 	**/
 	@:noCompletion private static var __updateWebViews:Void->Void = null;
+
+	/**
+		The milliseconds until the WebViews' engine is next to be given time, where it
+		has no part in the application's own event loop, or infinity. Set by NativeWebView.
+	**/
+	@:noCompletion private static var __webViewsPollDelay:Void->Float = null;
+
 	// Called in the time left before a frame is due
 	@:noCompletion private var __idleCallback:Void->Void;
+	// Set by an idle callback that has more to do, to be called again before the frame
+	@:noCompletion private var __idleAgain:Bool = false;
+	// Whether frames come at an idle rate while none is asked for
+	@:noCompletion private var __idleFrameRate:Bool = false;
+	#if (haxe_ver >= 4.2)
+	#if target.threaded
+	@:noCompletion private static var __eventWatcher:sys.thread.Thread = null;
+	#end
+	#end
 	private var mouseEventInfo = new MouseEventInfo();
 	private var renderEventInfo = new RenderEventInfo(RENDER);
 	private var sensorEventInfo = new SensorEventInfo();
@@ -118,6 +145,10 @@ class NativeApplication
 	// window. It is thrown again from the frame loop, so that it reaches the application's handler.
 	private static var deferredException:Dynamic;
 	private static var deferredExceptionPending = false;
+
+	// While popup() shows a menu, which on Windows runs the frame loop from its modal loop, what onOpen throws
+	// is left for popup() to throw, or the frame loop threw it there, where nothing above it could catch it
+	private static var popupDepth = 0;
 
 	public var handle:Dynamic;
 
@@ -155,6 +186,12 @@ class NativeApplication
 		#if (!macro && lime_cffi)
 		if (__allowHighDPI) NativeCFFI.lime_application_allow_high_dpi();
 		handle = NativeCFFI.lime_application_create();
+
+		// After the application starts SDL, which lists the sensors
+		for (i in 0...NativeCFFI.lime_sensor_get_gyroscope_count())
+		{
+			Sensor.registerSensor(SensorType.GYROSCOPE, i + 1);
+		}
 		#if (cpp && libhxcpp && HXCPP_GC_INCREMENTAL && !no_idle_gc)
 		__setIdleCallback(__stepCollector);
 		#end
@@ -166,6 +203,7 @@ class NativeApplication
 		#if (lime_cffi && !macro)
 		if (pauseTimer > -1)
 		{
+			NativeTimers.take();
 			var offset = System.__getTimer() - pauseTimer;
 			for (timer in Timer.sRunningTimers)
 			{
@@ -185,6 +223,7 @@ class NativeApplication
 		NativeCFFI.lime_drag_event_manager_register(handleDragEvent, dragEventInfo);
 		NativeCFFI.lime_drop_event_manager_register(handleDropEvent, dropEventInfo);
 		NativeCFFI.lime_gamepad_event_manager_register(handleGamepadEvent, gamepadEventInfo);
+		NativeCFFI.lime_geolocation_event_manager_register(handleGeolocationEvent, geolocationEventInfo);
 		NativeCFFI.lime_joystick_event_manager_register(handleJoystickEvent, joystickEventInfo);
 		NativeCFFI.lime_key_event_manager_register(handleKeyEvent, keyEventInfo);
 		NativeCFFI.lime_local_socket_event_manager_register(handleLocalSocketEvent, localSocketEventInfo);
@@ -267,6 +306,62 @@ class NativeApplication
 			__convertBusyWaitMode(options.busyWait), __convertUncapMode(options.uncapMode));
 		var backgroundFrameRate:Null<Float> = Reflect.hasField(options, "backgroundFrameRate") ? options.backgroundFrameRate : null;
 		NativeCFFI.lime_application_set_background_frame_rate(handle, backgroundFrameRate != null ? backgroundFrameRate : 30);
+		var idleFrameRate:Null<Float> = Reflect.hasField(options, "idleFrameRate") ? options.idleFrameRate : null;
+		NativeCFFI.lime_application_set_idle_frame_rate(handle, idleFrameRate != null ? idleFrameRate : 0);
+		__idleFrameRate = (idleFrameRate != null && idleFrameRate > 0);
+		if (__idleFrameRate) __watchMainThreadEvents();
+		#end
+	}
+
+	// The main thread's events are run with the timers. One that another thread adds would
+	// wait for the next of those, which an idle frame rate may have put a long way off, so
+	// a thread waits on the event loop for as long as the application runs, and asks for the
+	// timers to run when something is added. The loop's lock is released once for each event
+	// added, and events.progress() takes what releases there are itself before it collects
+	// the events, so one this thread doesn't get to see is one the main thread is collecting.
+	@:noCompletion private function __watchMainThreadEvents():Void
+	{
+		#if (haxe_ver >= 4.2)
+		#if target.threaded
+		if (__eventWatcher != null) return;
+
+		var events = sys.thread.Thread.current().events;
+
+		__eventWatcher = sys.thread.Thread.create(function()
+		{
+			while (true)
+			{
+				if (events.wait() && __idleFrameRate) __requestTimer(0);
+			}
+		});
+		#end
+		#end
+	}
+
+	public function requestFrame():Void
+	{
+		#if (!macro && lime_cffi)
+		// From any thread: it sets a flag, and wakes the loop if it waits
+		if (handle != null) NativeCFFI.lime_application_request_frame(handle);
+		#end
+	}
+
+	// What waits to be handed over on the main thread is handed over with the timers, which
+	// run between frames where frames come at an idle rate, and in the next update elsewhere.
+	// From any thread.
+	public function requestDelivery():Void
+	{
+		__requestTimer(0);
+	}
+
+	// Asks for the timers to be run in the milliseconds given. They run from the application's
+	// updates, and with an idle frame rate the next update may be a long way off, so the loop
+	// runs them on their own when this time comes first. It keeps the earliest time asked for
+	// until they run, and they ask again then for the one after.
+	@:noCompletion private function __requestTimer(milliseconds:Float):Void
+	{
+		#if (!macro && lime_cffi)
+		if (handle != null) NativeCFFI.lime_application_request_timer(handle, milliseconds);
 		#end
 	}
 
@@ -333,9 +428,9 @@ class NativeApplication
 		deferredExceptionPending = true;
 	}
 
-	private static function throwDeferredException():Void
+	private static function throwDeferredException(fromFrameLoop:Bool = true):Void
 	{
-		if (!deferredExceptionPending) return;
+		if (!deferredExceptionPending || (fromFrameLoop && popupDepth > 0)) return;
 
 		var exception = deferredException;
 		deferredException = null;
@@ -355,9 +450,28 @@ class NativeApplication
 				if (__updateWebSockets != null) __updateWebSockets();
 				if (__updateWebViews != null) __updateWebViews();
 
+				#if (!macro && lime_cffi)
+				parent.frameDeltaTime = NativeCFFI.lime_application_get_frame_delta_time(handle);
+				#end
 				parent.onUpdate.dispatch(applicationEventInfo.deltaTime);
+			case TIMER:
+				// What is due between two updates, where frames come at an idle rate: timers,
+				// the main thread's events, what is polled for, and what threads handed over
+				throwDeferredException();
+				updateTimer();
+				if (__updateWebSockets != null) __updateWebSockets();
+				if (__updateWebViews != null) __updateWebViews();
+				parent.__onDeliver.dispatch();
 			case IDLE:
 				if (__idleCallback != null) __idleCallback();
+
+				// The loop reads the answer from deltaTime: below zero asks for another idle event
+				// before the frame, and anything else lets it sleep until the frame is due
+				if (__idleAgain)
+				{
+					__idleAgain = false;
+					applicationEventInfo.deltaTime = -1;
+				}
 			default:
 		}
 	}
@@ -388,8 +502,13 @@ class NativeApplication
 	#if (cpp && libhxcpp && HXCPP_GC_INCREMENTAL && !no_idle_gc)
 	private function __stepCollector():Void
 	{
-		// With no cycle to advance, a step would start one
-		if (hxcpp.gc.Incremental.isActive()) hxcpp.gc.Incremental.step();
+		// With no cycle to advance, a step would start one. One that is under way is advanced
+		// for as long as there is time before the frame.
+		if (hxcpp.gc.Incremental.isActive())
+		{
+			hxcpp.gc.Incremental.step();
+			__idleAgain = hxcpp.gc.Incremental.isActive();
+		}
 	}
 	#end
 
@@ -616,6 +735,20 @@ class NativeApplication
 		}
 	}
 
+	private function handleGeolocationEvent():Void
+	{
+		switch (geolocationEventInfo.type)
+		{
+			case GEOLOCATION_ERROR:
+				NativeGeolocation.handleError(geolocationEventInfo.code);
+
+			case GEOLOCATION_UPDATE:
+				var info = geolocationEventInfo;
+				NativeGeolocation.handleUpdate(new GeolocationPosition(info.latitude, info.longitude, info.altitude, info.horizontalAccuracy,
+					info.verticalAccuracy, info.speed, info.heading, info.timestamp));
+		}
+	}
+
 	private function handleJoystickEvent():Void
 	{
 		switch (joystickEventInfo.type)
@@ -717,7 +850,22 @@ class NativeApplication
 		}
 	}
 
+	// Native code calls this while it dispatches, with a flag its own cleanup clears, which a HashLink or Neko throw,
+	// a longjmp, skipped: no local socket event was dispatched again. What a handler throws is thrown from the frame
+	// loop instead, as for menus and drags (#2589)
 	private function handleLocalSocketEvent():Void
+	{
+		try
+		{
+			dispatchLocalSocketEvent();
+		}
+		catch (exception:Dynamic)
+		{
+			deferException(exception);
+		}
+	}
+
+	private function dispatchLocalSocketEvent():Void
 	{
 		switch (localSocketEventInfo.type)
 		{
@@ -841,9 +989,11 @@ class NativeApplication
 	private function handleRenderEvent():Void
 	{
 		// TODO: Allow windows to render independently
-		for (window in parent.__windows)
+		// Over a copy, as a listener can close a window, which takes it out of the list and made the loop skip the next
+		// one, and without the windows closed along the way (#2590)
+		for (window in parent.__windows.copy())
 		{
-			if (window == null) continue;
+			if (window == null || parent.__windows.indexOf(window) == -1) continue;
 			// parent.renderer = renderer;
 			switch (renderEventInfo.type)
 			{
@@ -864,7 +1014,7 @@ class NativeApplication
 						window.__backend.render();
 						window.onRender.dispatch(window.context);
 
-						if (!window.onRender.canceled)
+						if (!window.onRender.canceled && parent.__windows.indexOf(window) > -1)
 						{
 							window.__backend.contextFlip();
 						}
@@ -893,10 +1043,9 @@ class NativeApplication
 				case RENDER_CONTEXT_RESTORED:
 					if (window.__backend.useHardware)
 					{
-						// GL.context = new OpenGLRenderContext ();
-						// window.context.gl = GL.context;
-
-						window.onRenderContextRestored.dispatch(window.context);
+						// The window's context again, made for its native context, which survives the reset (#2663)
+						var context = window.__backend.__restoreRenderContext();
+						if (context != null) window.onRenderContextRestored.dispatch(context);
 					}
 			}
 		}
@@ -913,7 +1062,7 @@ class NativeApplication
 	private function handleSensorEvent():Void
 	{
 		var sensor = Sensor.sensorByID.get(sensorEventInfo.id);
-		if (sensor != null)
+		if (sensor != null && sensor.enabled)
 		{
 			sensor.onUpdate.dispatch(sensorEventInfo.x, sensorEventInfo.y, sensorEventInfo.z);
 		}
@@ -1093,6 +1242,11 @@ class NativeApplication
 					window.onShow.dispatch();
 				case WINDOW_HIDE:
 					window.onHide.dispatch();
+
+				case WINDOW_SCREEN_KEYBOARD_SHOW:
+					window.__setScreenKeyboard(true, windowEventInfo.x, windowEventInfo.y, windowEventInfo.width, windowEventInfo.height);
+				case WINDOW_SCREEN_KEYBOARD_HIDE:
+					window.__setScreenKeyboard(false, 0, 0, 0, 0);
 			}
 		}
 	}
@@ -1100,6 +1254,11 @@ class NativeApplication
 	private function updateTimer():Void
 	{
 		#if (lime_cffi && !macro)
+		// The milliseconds until this should next run. The loop is asked to come back then,
+		// if that is before an update, as it may be with an idle frame rate.
+		var next = Math.POSITIVE_INFINITY;
+
+		NativeTimers.take();
 		if (Timer.sRunningTimers.length > 0)
 		{
 			var currentTime = System.__getTimer();
@@ -1111,6 +1270,12 @@ class NativeApplication
 				{
 					if (currentTime >= timer.mFireAt)
 					{
+						// One that fell more than a period behind, as each does while the main thread is busy, keeps
+						// no more than a period of the runs it missed, so it makes up one at most. It ran again at each
+						// turn of the timers until it had made up every run, which kept an application at an idle
+						// frame rate awake for as long, waking 130 times a second after a 10 s stall. One that is
+						// always due, as one shorter than the frame period is, still runs with every update
+						if (currentTime - timer.mFireAt > timer.mTime) timer.mFireAt = currentTime - timer.mTime;
 						timer.mFireAt += timer.mTime;
 						timer.run();
 					}
@@ -1128,10 +1293,31 @@ class NativeApplication
 					return val.mRunning;
 				});
 			}
+
+			currentTime = System.__getTimer();
+
+			for (timer in Timer.sRunningTimers)
+			{
+				if (timer.mRunning && timer.mFireAt - currentTime < next) next = timer.mFireAt - currentTime;
+			}
 		}
 		#if (haxe_ver >= 4.2)
 		#if target.threaded
-		sys.thread.Thread.current().events.progress();
+		switch (sys.thread.Thread.current().events.progress())
+		{
+			case Now:
+				next = 0;
+			case At(time):
+				var wait = (time - Sys.time()) * 1000;
+				if (wait < next) next = wait;
+			case AnyTime(time):
+				if (time != null)
+				{
+					var wait = (time - Sys.time()) * 1000;
+					if (wait < next) next = wait;
+				}
+			case Never:
+		}
 		#else
 		// Duplicate code required because Haxe 3 can't handle
 		// #if (haxe_ver >= 4.2 && target.threaded)
@@ -1140,6 +1326,18 @@ class NativeApplication
 		#else
 		@:privateAccess haxe.EntryPoint.processEvents();
 		#end
+
+		if (__webSocketsPollDelay != null)
+		{
+			var delay = __webSocketsPollDelay();
+			if (delay < next) next = delay;
+		}
+		if (__webViewsPollDelay != null)
+		{
+			var delay = __webViewsPollDelay();
+			if (delay < next) next = delay;
+		}
+		if (next != Math.POSITIVE_INFINITY) __requestTimer(next > 0 ? next : 0);
 		#end
 	}
 }
@@ -1166,6 +1364,7 @@ class NativeApplication
 	var UPDATE = 0;
 	var EXIT = 1;
 	var IDLE = 2;
+	var TIMER = 3;
 }
 
 @:keep /*private*/ class ClipboardEventInfo
@@ -1293,6 +1492,55 @@ class NativeApplication
 	var TOUCHPAD_DOWN = 6;
 	var TOUCHPAD_MOVE = 7;
 	var TOUCHPAD_UP = 8;
+}
+
+// HashLink copies the native GeolocationEvent over this, so its fields are in the same order
+@:keep /*private*/ class GeolocationEventInfo
+{
+	public var altitude:Float;
+	public var code:Int;
+	public var heading:Float;
+	public var horizontalAccuracy:Float;
+	public var latitude:Float;
+	public var longitude:Float;
+	public var speed:Float;
+	public var timestamp:Float;
+	public var type:GeolocationEventType;
+	public var verticalAccuracy:Float;
+
+	public function new(type:GeolocationEventType = null, code:Int = 0)
+	{
+		this.type = type;
+		this.code = code;
+		altitude = 0;
+		heading = 0;
+		horizontalAccuracy = 0;
+		latitude = 0;
+		longitude = 0;
+		speed = 0;
+		timestamp = 0;
+		verticalAccuracy = 0;
+	}
+
+	public function clone():GeolocationEventInfo
+	{
+		var event = new GeolocationEventInfo(type, code);
+		event.altitude = altitude;
+		event.heading = heading;
+		event.horizontalAccuracy = horizontalAccuracy;
+		event.latitude = latitude;
+		event.longitude = longitude;
+		event.speed = speed;
+		event.timestamp = timestamp;
+		event.verticalAccuracy = verticalAccuracy;
+		return event;
+	}
+}
+
+#if (haxe_ver >= 4.0) private enum #else @:enum private #end abstract GeolocationEventType(Int)
+{
+	var GEOLOCATION_ERROR = 0;
+	var GEOLOCATION_UPDATE = 1;
 }
 
 @:keep /*private*/ class JoystickEventInfo
@@ -1509,6 +1757,7 @@ class NativeApplication
 #if (haxe_ver >= 4.0) private enum #else @:enum private #end abstract SensorEventType(Int)
 {
 	var ACCELEROMETER = 0;
+	var GYROSCOPE = 1;
 }
 
 @:keep /*private*/ class TextEventInfo
@@ -1656,6 +1905,8 @@ class NativeApplication
 	var WINDOW_RESTORE = 12;
 	var WINDOW_SHOW = 13;
 	var WINDOW_HIDE = 14;
+	var WINDOW_SCREEN_KEYBOARD_SHOW = 15;
+	var WINDOW_SCREEN_KEYBOARD_HIDE = 16;
 }
 
 @:keep /*private*/ class OrientationEventInfo

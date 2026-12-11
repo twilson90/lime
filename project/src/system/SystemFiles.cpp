@@ -6,6 +6,7 @@
 #else
 #include <sys/stat.h>
 #include <sys/statvfs.h>
+#include <string>
 #endif
 
 
@@ -61,6 +62,56 @@ namespace lime {
 		struct statvfs info;
 		if (statvfs (path, &info) != 0) return -1;
 		return (double)info.f_bavail * (double)info.f_frsize;
+		#endif
+
+	}
+
+
+	bool System::IsHidden (const char* path) {
+
+		if (!path || !path[0]) return false;
+
+		#if defined (HX_WINDOWS)
+		// What Explorer hides. A name that starts with a dot is shown there
+		std::wstring wide = ToWide (path);
+
+		// A volume's root has the hidden attribute on NTFS, but Explorer shows
+		// every drive, so a root, or a folder a volume is mounted at, is not
+		// hidden (#2614)
+		wchar_t full[MAX_PATH + 1];
+		wchar_t root[MAX_PATH + 1];
+		DWORD length = GetFullPathNameW (wide.c_str (), MAX_PATH, full, NULL);
+
+		if (length > 0 && length < MAX_PATH && GetVolumePathNameW (full, root, MAX_PATH)) {
+
+			if (full[length - 1] != L'\\') {
+
+				full[length] = L'\\';
+				full[length + 1] = 0;
+
+			}
+
+			if (_wcsicmp (full, root) == 0) return false;
+
+		}
+
+		DWORD attributes = GetFileAttributesW (wide.c_str ());
+		return attributes != INVALID_FILE_ATTRIBUTES && (attributes & FILE_ATTRIBUTE_HIDDEN) != 0;
+		#else
+		struct stat info;
+		if (lstat (path, &info) != 0) return false;
+
+		#if defined (__APPLE__)
+		// The Finder also hides what has the hidden flag
+		if (info.st_flags & UF_HIDDEN) return true;
+		#endif
+
+		// A name that starts with a dot, other than . and .., as ls and file managers leave out
+		std::string name (path);
+		while (name.size () > 1 && name[name.size () - 1] == '/') name.erase (name.size () - 1);
+		size_t separator = name.find_last_of ('/');
+		std::string base = separator == std::string::npos ? name : name.substr (separator + 1);
+		return base.size () > 0 && base[0] == '.' && base != "." && base != "..";
 		#endif
 
 	}

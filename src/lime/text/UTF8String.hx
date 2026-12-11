@@ -2,8 +2,17 @@ package lime.text;
 
 // Haxe 4's UnicodeString counts code points only where target.unicode is
 // defined, which Neko doesn't, so Neko keeps this abstract
-#if !(haxe4 && target.unicode)
+// Haxe 3 can't parse "target.unicode" inside parentheses or after "!", and
+// doesn't define it, so it is asked alone, in two conditions.
+#if target.unicode
+#else
+// On Neko, Haxe 4's neko.Utf8 is the code haxe.Utf8 runs there, which Haxe 4 deprecates, so an application
+// isn't warned about Lime's own use of it
+#if (neko && haxe4)
+import neko.Utf8;
+#else
 import haxe.Utf8;
+#end
 import lime._internal.unifill.Unifill;
 import lime._internal.unifill.CodePoint;
 import lime.system.Locale;
@@ -67,19 +76,19 @@ abstract UTF8String(String) from String to String
 		return CodePoint.fromInt(code);
 	}
 
-	/**
-		Returns the string corresponding to the array of character codes `codes`.
-
-		If #unifill is defined, these codes will be treated as UTF-8 code points,
-		otherwise it will default to using String.fromCharCode() for each character
-	**/
 	#if haxe4
+	/**
+		Returns whether `b` is correctly encoded text in `encoding`.
+	**/
 	public static inline function validate(b:haxe.io.Bytes, encoding:haxe.io.Encoding):Bool
 	{
 		return UnicodeString.validate(b, encoding);
 	}
 	#end
 
+	/**
+		Returns the String made of the code points in `codes`, in order.
+	**/
 	public static function fromCharCodes(codes:Array<Int>):String
 	{
 		var s = "";
@@ -1173,7 +1182,8 @@ private class Utf8Ext
 			map[0x1E922 + i] = 0x1E900 + i;
 	}
 }
-#else
+#end
+#if target.unicode
 import haxe.io.Bytes;
 import haxe.io.Encoding;
 import lime.system.Locale;
@@ -1190,16 +1200,28 @@ import lime.system.Locale;
 @:forward
 abstract UTF8String(UnicodeString) from UnicodeString to UnicodeString from String to String
 {
+	/**
+		Creates a UTF8String holding `string`.
+	**/
 	public inline function new(string:String)
 	{
 		this = new UnicodeString(string);
 	}
 
+	/**
+		Returns the String of the code point `code`.
+
+		If `code` is negative or has another invalid value, the result is
+		unspecified.
+	**/
 	public static function fromCharCode(code:Int):String
 	{
 		return String.fromCharCode(code);
 	}
 
+	/**
+		Returns the String made of the code points in `codes`, in order.
+	**/
 	public static function fromCharCodes(codes:Array<Int>):String
 	{
 		var buffer = new StringBuf();
@@ -1212,12 +1234,20 @@ abstract UTF8String(UnicodeString) from UnicodeString to UnicodeString from Stri
 		return buffer.toString();
 	}
 
+	/**
+		Returns whether `b` is correctly encoded text in `encoding`.
+	**/
 	public static inline function validate(b:Bytes, encoding:Encoding):Bool
 	{
 		return UnicodeString.validate(b, encoding);
 	}
 
 	#if target.utf16
+	/**
+		Returns the position of the leftmost occurrence of `str`, in code points,
+		searching from `startIndex` where it is given, or -1 if `str` isn't found.
+		An empty `str` is found at `startIndex`, kept within the String.
+	**/
 	public function indexOf(str:String, ?startIndex:Int):Int
 	{
 		if (str == "")
@@ -1231,6 +1261,12 @@ abstract UTF8String(UnicodeString) from UnicodeString to UnicodeString from Stri
 		return this.indexOf(str, startIndex);
 	}
 
+	/**
+		Returns the position of the rightmost occurrence of `str`, in code points,
+		searching back from `startIndex` where it is given, or -1 if `str` isn't
+		found. An empty `str` is found at `startIndex`, kept within the String, or
+		at its end.
+	**/
 	public function lastIndexOf(str:String, ?startIndex:Int):Int
 	{
 		if (str == "")
@@ -1244,6 +1280,10 @@ abstract UTF8String(UnicodeString) from UnicodeString to UnicodeString from Stri
 	}
 	#end
 
+	/**
+		Splits the String at each occurrence of `delimiter`. An empty `delimiter`
+		splits it into its code points.
+	**/
 	public function split(delimiter:String):Array<String>
 	{
 		if (delimiter != "") return (this : String).split(delimiter);
@@ -1252,6 +1292,10 @@ abstract UTF8String(UnicodeString) from UnicodeString to UnicodeString from Stri
 		return [for (code in this) String.fromCharCode(code)];
 	}
 
+	/**
+		Returns the String with its characters in lower case. With a Turkish
+		`locale`, `I` becomes the dotless `ı` and `İ` becomes `i`.
+	**/
 	public function toLowerCase(?locale:Locale):String
 	{
 		if (locale == null || locale.language != "tr") return (this : String).toLowerCase();
@@ -1271,6 +1315,10 @@ abstract UTF8String(UnicodeString) from UnicodeString to UnicodeString from Stri
 		return buffer.toString();
 	}
 
+	/**
+		Returns the String with its characters in upper case. With a Turkish
+		`locale`, `i` becomes the dotted `İ`.
+	**/
 	public function toUpperCase(?locale:Locale):String
 	{
 		if (locale == null || locale.language != "tr") return (this : String).toUpperCase();
@@ -1289,6 +1337,9 @@ abstract UTF8String(UnicodeString) from UnicodeString to UnicodeString from Stri
 		return buffer.toString();
 	}
 
+	/**
+		Returns the String itself.
+	**/
 	public inline function toString():String
 	{
 		return this;

@@ -49,7 +49,9 @@ class TimerTest extends Test
 		var time = @:privateAccess System.__getTimer() / 1000;
 		var stamp = Timer.stamp();
 
-		Assert.isTrue(stamp >= time && stamp - time < 0.05, "Timer.stamp gave " + stamp + " s with the timer at " + time + " s");
+		// Read one after the other, unless a busy runner stops the test between them. A stamp from another timer, or
+		// one that wrapped with getTimer, would be days out
+		Assert.isTrue(stamp >= time && stamp - time < StrictTiming.atMost(0.05, 1), "Timer.stamp gave " + stamp + " s with the timer at " + time + " s");
 	}
 
 	public function testTimersFire():Void
@@ -104,6 +106,70 @@ class TimerTest extends Test
 		Assert.isTrue(repeats >= 10, "a 10 ms Timer fired " + repeats + " times in the 0.5 s after getTimer wrapped");
 		Assert.isTrue(Timer.stamp() * 1000 >= wrap, "Timer.stamp stopped at " + Timer.stamp() + " s");
 	}
+
+	// A timer that falls behind while the main thread is busy makes up one of the runs it missed at most. It made up
+	// every one, one at each turn of the timers, so AudioManager's 100 ms cleanup timer ran 100 times in a row after a
+	// 10 s stall, and an application at an idle frame rate stayed awake until it had
+	public function testATimerThatFellBehindDoesNotMakeUpItsMissedRuns():Void
+	{
+		var runs = 0;
+		var repeating = new Timer(50);
+		repeating.run = function() runs++;
+
+		// Twelve periods without a turn of the timers
+		Sys.sleep(0.6);
+		runTimers(0.12);
+		repeating.stop();
+
+		// Once for the time it was held up, once for the one run it makes up, and twice in the 120 ms after
+		Assert.isTrue(runs >= 1 && runs <= 5, "a 50 ms timer held up for 600 ms ran " + runs + " times in the 120 ms after");
+	}
+
+	#if target.threaded
+	/**
+		A `Timer` made on another thread fires on the main thread, from the application's updates, and
+		asks the loop to wake for it (`NativeApplication.__requestTimer` is for any thread), so one made
+		in a worker's job is heard however seldom frames come. Timers made on another thread while the
+		main thread runs timers, and drops the ones that have stopped, all have to fire, once each.
+	**/
+	public function testTimersMadeOnAnotherThreadWhileTimersRunAllFire():Void
+	{
+		var count = 3000;
+		var made = 0;
+		var fired = new Map<Int, Int>();
+		var done = new sys.thread.Lock();
+
+		sys.thread.Thread.create(function()
+		{
+			for (i in 0...count)
+			{
+				Timer.delay(function() fired.set(i, fired.exists(i) ? fired.get(i) + 1 : 1), 1);
+				made++;
+				if (i % 10 == 9) Sys.sleep(0.001);
+			}
+
+			done.release();
+		});
+
+		// The timers run as the frames would run them, until every one is made, and a while after
+		var end = Sys.time() + 30;
+
+		while (made < count && Sys.time() < end)
+		{
+			@:privateAccess Application.current.__backend.updateTimer();
+			Sys.sleep(0.001);
+		}
+
+		done.wait(30);
+		runTimers(0.5);
+
+		var missing = [for (i in 0...count) if (!fired.exists(i)) i];
+		var twice = [for (i in fired.keys()) if (fired.get(i) > 1) i];
+
+		Assert.equals(0, missing.length, missing.length + " of " + count + " timers made on another thread never fired, the first " + missing.slice(0, 10).join(", "));
+		Assert.equals(0, twice.length, twice.length + " timers fired more than once");
+	}
+	#end
 
 	private static function runTimers(seconds:Float):Void
 	{

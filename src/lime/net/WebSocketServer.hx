@@ -8,10 +8,10 @@ import lime.app.Event;
 	`WebSocket` of its own, already connected, and any number may be open at
 	once.
 
-	The protocol is wsproto's, as `WebSocket`'s is, so browsers, CrossByte
-	programs and Lime applications all connect to it alike. Connections are
-	plain `ws://`, or `wss://` once `setCertificate` has given the server a
-	certificate.
+	The protocol is wsproto's, as `WebSocket`'s is, so browsers, Lime
+	applications and any other WebSocket client connect to it alike.
+	Connections are plain `ws://`, or `wss://` once `setCertificate` has
+	given the server a certificate.
 
 	Example usage:
 	```haxe
@@ -73,6 +73,10 @@ class WebSocketServer
 
 	@:noCompletion private var __backend:WebSocketServerBackend;
 
+	/**
+		Creates a server that isn't listening yet. `listen` starts it, and returns
+		`false` where `isSupported` is false.
+	**/
 	public function new()
 	{
 		__backend = new WebSocketServerBackend(this);

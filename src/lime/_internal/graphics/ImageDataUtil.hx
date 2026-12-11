@@ -4,6 +4,9 @@ import haxe.ds.Vector;
 import haxe.Int32;
 import haxe.io.Bytes;
 import lime._internal.backend.native.NativeCFFI;
+#if (lime_cffi && !macro && cpp && !cppia)
+import lime._internal.backend.native.NativeImageDataUtil;
+#end
 import lime.graphics.Image;
 import lime.graphics.ImageBuffer;
 import lime.graphics.ImageChannel;
@@ -25,6 +28,7 @@ import lime.utils.UInt8Array;
 @:noDebug
 #end
 @:access(lime._internal.backend.native.NativeCFFI)
+@:access(lime.graphics.Image)
 @:access(lime.graphics.ImageBuffer)
 @:access(lime.math.RGBA)
 class ImageDataUtil
@@ -166,7 +170,14 @@ class ImageDataUtil
 		if (data == null) return;
 
 		#if (lime_cffi && !disable_cffi && !macro)
-		if (CFFI.enabled) NativeCFFI.lime_image_data_util_color_transform(image, rect, colorMatrix);
+		if (CFFI.enabled)
+		{
+			#if (cpp && !cppia && !lime_disable_flat_cffi)
+			NativeImageDataUtil.colorTransform(image, rect, colorMatrix);
+			#else
+			NativeCFFI.lime_image_data_util_color_transform(image, rect, colorMatrix);
+			#end
+		}
 		else
 		#end
 		{
@@ -226,7 +237,14 @@ class ImageDataUtil
 		if (srcData == null || destData == null) return;
 
 		#if (lime_cffi && !disable_cffi && !macro)
-		if (CFFI.enabled) NativeCFFI.lime_image_data_util_copy_channel(image, sourceImage, sourceRect, destPoint, srcIdx, destIdx);
+		if (CFFI.enabled)
+		{
+			#if (cpp && !cppia && !lime_disable_flat_cffi)
+			NativeImageDataUtil.copyChannel(image, sourceImage, sourceRect, destPoint, srcIdx, destIdx);
+			#else
+			NativeCFFI.lime_image_data_util_copy_channel(image, sourceImage, sourceRect, destPoint, srcIdx, destIdx);
+			#end
+		}
 		else
 		#end
 		{
@@ -318,7 +336,14 @@ class ImageDataUtil
 		else
 		{
 			#if (lime_cffi && !disable_cffi && !macro)
-			if (CFFI.enabled) NativeCFFI.lime_image_data_util_copy_pixels(image, sourceImage, sourceRect, destPoint, alphaImage, alphaPoint, mergeAlpha);
+			if (CFFI.enabled)
+			{
+				#if (cpp && !cppia && !lime_disable_flat_cffi)
+				NativeImageDataUtil.copyPixels(image, sourceImage, sourceRect, destPoint, alphaImage, alphaPoint, mergeAlpha);
+				#else
+				NativeCFFI.lime_image_data_util_copy_pixels(image, sourceImage, sourceRect, destPoint, alphaImage, alphaPoint, mergeAlpha);
+				#end
+			}
 			else
 			#end
 			{
@@ -412,7 +437,9 @@ class ImageDataUtil
 							// TODO: Is this faster on HTML5 than the normal copy method?
 							destData.set(sourceData.subarray(sourcePosition, sourcePosition + destView.width * destBytesPerPixel), destPosition);
 							#else
-							destData.buffer.blit(destPosition, sourceData.buffer, sourcePosition, destView.width * destBytesPerPixel);
+							// The rows' positions are in the views, which can start partway into their buffers (#2642)
+							destData.buffer.blit(destData.byteOffset + destPosition, sourceData.buffer, sourceData.byteOffset + sourcePosition,
+								destView.width * destBytesPerPixel);
 							#end
 						}
 					}
@@ -541,7 +568,14 @@ class ImageDataUtil
 		if (data == null) return;
 
 		#if (lime_cffi && !disable_cffi && !macro)
-		if (CFFI.enabled) NativeCFFI.lime_image_data_util_fill_rect(image, rect, (fillColor >> 16) & 0xFFFF, (fillColor) & 0xFFFF);
+		if (CFFI.enabled)
+		{
+			#if (cpp && !cppia && !lime_disable_flat_cffi)
+			NativeImageDataUtil.fillRect(image, rect, fillColor);
+			#else
+			NativeCFFI.lime_image_data_util_fill_rect(image, rect, (fillColor >> 16) & 0xFFFF, (fillColor) & 0xFFFF);
+			#end
+		}
 		else
 			// TODO: Better Int32 solution
 		#end
@@ -584,7 +618,14 @@ class ImageDataUtil
 		}
 
 		#if (lime_cffi && !disable_cffi && !macro)
-		if (CFFI.enabled) NativeCFFI.lime_image_data_util_flood_fill(image, x, y, (fillColor >> 16) & 0xFFFF, (fillColor) & 0xFFFF);
+		if (CFFI.enabled)
+		{
+			#if (cpp && !cppia && !lime_disable_flat_cffi)
+			NativeImageDataUtil.floodFill(image, x, y, fillColor);
+			#else
+			NativeCFFI.lime_image_data_util_flood_fill(image, x, y, (fillColor >> 16) & 0xFFFF, (fillColor) & 0xFFFF);
+			#end
+		}
 		else
 			// TODO: Better Int32 solution
 		#end
@@ -657,12 +698,23 @@ class ImageDataUtil
 	}
 
 	public static function gaussianBlur(image:Image, sourceImage:Image, sourceRect:Rectangle, destPoint:Vector2, blurX:Float = 4, blurY:Float = 4,
-			quality:Int = 1, strength:Float = 1, color:Null<Int> = null):Image
+			quality:Int = 1, strength:Float = 1, color:Null<Int> = null, alphaOnly:Bool = false):Image
 	{
-		// TODO: Support sourceRect better, do not modify sourceImage, create C++ implementation for native
+		// TODO: Support sourceRect better, do not modify sourceImage
+
+		// As Flash's applyFilter, only the part of the rect inside both images is blurred, the part
+		// copyPixels copies, so the blur reads and writes nothing past the image
+		if (sourceRect == null || destPoint == null) return image;
+		var clippedPoint = new Vector2();
+		sourceRect = image.__clipCopy(sourceImage != null ? sourceImage : image, sourceRect, destPoint, clippedPoint);
+		if (sourceRect == null) return image;
+		destPoint = clippedPoint;
 
 		// TODO: Faster approach
-		var imagePremultiplied = image.premultiplied;
+		// With alphaOnly, for a caller that then gives every pixel one color (a glow, a
+		// drop shadow): the alpha is the same premultiplied or not, and the other
+		// channels are set to 0
+		var imagePremultiplied = !alphaOnly && image.premultiplied;
 		if (imagePremultiplied) image.premultiplied = false;
 
 		// TODO: Use ImageDataView
@@ -673,22 +725,53 @@ class ImageDataUtil
 
 		// }
 
-		StackBlur.blur(image, sourceImage, sourceRect, destPoint, blurX, blurY, quality);
+		#if (lime_cffi && !disable_cffi && !macro)
+		// StackBlur blurs the first width * height pixels of the data, as rows width long. The native
+		// blur takes the same steps and writes the same bytes, where the data holds all of those pixels
+		// from the start of its buffer.
+		var data = image.buffer.data;
+		var blurWidth = Std.int(sourceRect.width);
+		var blurHeight = Std.int(sourceRect.height);
+		var radiusX = Math.round(blurX) >> 1;
+		var radiusY = Math.round(blurY) >> 1;
 
-		if (strength != 1)
+		if (CFFI.enabled
+			&& data != null
+			&& data.byteOffset == 0
+			&& blurWidth > 0
+			&& blurHeight > 0
+			&& (blurWidth : Float) * blurHeight * 4 <= data.length)
 		{
-			// as in Flash, the blurred alpha is multiplied by the strength, over the pixels StackBlur wrote
-			var data = image.data;
-			var alphaOffset = image.buffer.format == ARGB32 ? 0 : 3;
-			var end = Std.int(Math.min(Std.int(sourceRect.width) * Std.int(sourceRect.height) * 4, data.length));
-			var i = alphaOffset;
-			var alpha:Float;
-
-			while (i < end)
+			image.copyPixels(sourceImage, sourceRect, destPoint);
+			NativeCFFI.lime_image_data_util_gaussian_blur(image, blurWidth, blurHeight, radiusX, radiusY, quality, strength, alphaOnly);
+		}
+		else
+		#end
+		{
+			if (alphaOnly)
 			{
-				alpha = data[i] * strength;
-				data[i] = alpha >= 0xFF ? 0xFF : (alpha <= 0 ? 0 : Std.int(alpha));
-				i += 4;
+				StackBlur.blurAlpha(image, sourceImage, sourceRect, destPoint, blurX, blurY, quality);
+			}
+			else
+			{
+				StackBlur.blur(image, sourceImage, sourceRect, destPoint, blurX, blurY, quality);
+			}
+
+			if (strength != 1)
+			{
+				// as in Flash, the blurred alpha is multiplied by the strength, over the pixels StackBlur wrote
+				var data = image.data;
+				var alphaOffset = image.buffer.format == ARGB32 ? 0 : 3;
+				var end = Std.int(Math.min(Std.int(sourceRect.width) * Std.int(sourceRect.height) * 4, data.length));
+				var i = alphaOffset;
+				var alpha:Float;
+
+				while (i < end)
+				{
+					alpha = data[i] * strength;
+					data[i] = alpha >= 0xFF ? 0xFF : (alpha <= 0 ? 0 : Std.int(alpha));
+					i += 4;
+				}
 			}
 		}
 
@@ -740,104 +823,105 @@ class ImageDataUtil
 		var originY = image.offsetY;
 		var read:RGBA = 0;
 
+		var width = image.width;
+		var height = image.height;
+		var origin = originY * stride + originX;
+		var m:Int = _mask;
+		var c:Int = _color;
+		// Alpha is the low byte of an RGBA value, and is the same premultiplied or not
+		var alphaOnly = (m & 0xFFFFFF00) == 0;
+		var alphaOffset = sourceFormat == ARGB32 ? 0 : 3;
 		var pixel:Int;
-		var hit:Bool;
+		var row:Int;
+		var hit = false;
 
-		for (x in 0...image.width)
+		inline function readPixel(offset:Int):Int
 		{
-			hit = false;
-
-			for (y in 0...image.height)
+			if (alphaOnly)
 			{
-				read.readUInt8(data, (y + originY) * stride + originX + x * 4, sourceFormat, premultiplied);
-				pixel = read;
-				hit = findColor ? (pixel & _mask) == _color : (pixel & _mask) != _color;
+				return data[offset + alphaOffset];
+			}
+			else
+			{
+				read.readUInt8(data, offset, sourceFormat, premultiplied);
+				return read;
+			}
+		}
 
-				if (hit)
-				{
-					if (x < left) left = x;
-					break;
-				}
+		// The rows are read in the order the buffer holds them: the first and the last
+		// row with a hit, then between them the first and the last column, each row
+		// stopping where another one already went further
+		for (y in 0...height)
+		{
+			row = origin + y * stride;
+
+			for (x in 0...width)
+			{
+				pixel = readPixel(row + x * 4);
+				hit = findColor ? (pixel & m) == c : (pixel & m) != c;
+
+				if (hit) break;
 			}
 
 			if (hit)
 			{
+				top = y;
 				break;
 			}
 		}
 
-		var ix;
-
-		for (x in 0...image.width)
+		if (hit)
 		{
-			ix = (image.width - 1) - x;
+			var y = height;
 			hit = false;
 
-			for (y in 0...image.height)
+			while (!hit && --y >= top)
 			{
-				read.readUInt8(data, (y + originY) * stride + originX + ix * 4, sourceFormat, premultiplied);
-				pixel = read;
-				hit = findColor ? (pixel & _mask) == _color : (pixel & _mask) != _color;
+				row = origin + y * stride;
 
-				if (hit)
+				for (x in 0...width)
 				{
-					if (ix > right) right = ix;
-					break;
+					pixel = readPixel(row + x * 4);
+					hit = findColor ? (pixel & m) == c : (pixel & m) != c;
+
+					if (hit)
+					{
+						bottom = y;
+						break;
+					}
 				}
 			}
 
-			if (hit)
+			left = width;
+			right = -1;
+
+			for (y in top...bottom + 1)
 			{
-				break;
-			}
-		}
+				row = origin + y * stride;
 
-		for (y in 0...image.height)
-		{
-			hit = false;
-
-			for (x in 0...image.width)
-			{
-				read.readUInt8(data, (y + originY) * stride + originX + x * 4, sourceFormat, premultiplied);
-				pixel = read;
-				hit = findColor ? (pixel & _mask) == _color : (pixel & _mask) != _color;
-
-				if (hit)
+				for (x in 0...left)
 				{
-					if (y < top) top = y;
-					break;
+					pixel = readPixel(row + x * 4);
+
+					if (findColor ? (pixel & m) == c : (pixel & m) != c)
+					{
+						left = x;
+						break;
+					}
 				}
-			}
 
-			if (hit)
-			{
-				break;
-			}
-		}
+				var x = width;
 
-		var iy;
-
-		for (y in 0...image.height)
-		{
-			iy = (image.height - 1) - y;
-			hit = false;
-
-			for (x in 0...image.width)
-			{
-				read.readUInt8(data, (iy + originY) * stride + originX + x * 4, sourceFormat, premultiplied);
-				pixel = read;
-				hit = findColor ? (pixel & _mask) == _color : (pixel & _mask) != _color;
-
-				if (hit)
+				while (--x > right)
 				{
-					if (iy > bottom) bottom = iy;
-					break;
-				}
-			}
+					pixel = readPixel(row + x * 4);
 
-			if (hit)
-			{
-				break;
+					if (findColor ? (pixel & m) == c : (pixel & m) != c)
+					{
+						right = x;
+						break;
+					}
+				}
 			}
 		}
 
@@ -906,7 +990,14 @@ class ImageDataUtil
 		var littleEndian = (endian == LITTLE_ENDIAN);
 
 		#if (lime_cffi && !disable_cffi && !macro)
-		if (CFFI.enabled) NativeCFFI.lime_image_data_util_get_pixels_endian(image, rect, format, bytes, littleEndian ? 0 : 1);
+		if (CFFI.enabled)
+		{
+			#if (cpp && !cppia && !lime_disable_flat_cffi)
+			NativeImageDataUtil.getPixels(image, rect, format, bytes, littleEndian ? 0 : 1);
+			#else
+			NativeCFFI.lime_image_data_util_get_pixels_endian(image, rect, format, bytes, littleEndian ? 0 : 1);
+			#end
+		}
 		else
 		#end
 		{
@@ -969,8 +1060,15 @@ class ImageDataUtil
 		if (image.buffer.data == null || sourceImage.buffer.data == null) return;
 
 		#if (lime_cffi && !disable_cffi && !macro)
-		if (CFFI.enabled) NativeCFFI.lime_image_data_util_merge(image, sourceImage, sourceRect, destPoint, redMultiplier, greenMultiplier, blueMultiplier,
-			alphaMultiplier);
+		if (CFFI.enabled)
+		{
+			#if (cpp && !cppia && !lime_disable_flat_cffi)
+			NativeImageDataUtil.merge(image, sourceImage, sourceRect, destPoint, redMultiplier, greenMultiplier, blueMultiplier, alphaMultiplier);
+			#else
+			NativeCFFI.lime_image_data_util_merge(image, sourceImage, sourceRect, destPoint, redMultiplier, greenMultiplier, blueMultiplier,
+				alphaMultiplier);
+			#end
+		}
 		else
 		#end
 		{
@@ -1022,7 +1120,14 @@ class ImageDataUtil
 		if (data == null || !image.buffer.transparent) return;
 
 		#if (lime_cffi && !disable_cffi && !macro)
-		if (CFFI.enabled) NativeCFFI.lime_image_data_util_multiply_alpha(image);
+		if (CFFI.enabled)
+		{
+			#if (cpp && !cppia && !lime_disable_flat_cffi)
+			NativeImageDataUtil.multiplyAlpha(image);
+			#else
+			NativeCFFI.lime_image_data_util_multiply_alpha(image);
+			#end
+		}
 		else
 		#end
 		{
@@ -1170,7 +1275,14 @@ class ImageDataUtil
 		if (data == null) return;
 
 		#if (lime_cffi && !disable_cffi && !macro)
-		if (CFFI.enabled) NativeCFFI.lime_image_data_util_set_format(image, format);
+		if (CFFI.enabled)
+		{
+			#if (cpp && !cppia && !lime_disable_flat_cffi)
+			NativeImageDataUtil.setFormat(image, format);
+			#else
+			NativeCFFI.lime_image_data_util_set_format(image, format);
+			#end
+		}
 		else
 		#end
 		{
@@ -1304,7 +1416,14 @@ class ImageDataUtil
 		if (image.buffer.data == null) return;
 
 		#if (lime_cffi && !disable_cffi && !macro)
-		if (CFFI.enabled) NativeCFFI.lime_image_data_util_set_pixels(image, rect, bytePointer.bytes, bytePointer.offset, format, endian == BIG_ENDIAN ? 1 : 0);
+		if (CFFI.enabled)
+		{
+			#if (cpp && !cppia && !lime_disable_flat_cffi)
+			NativeImageDataUtil.setPixels(image, rect, bytePointer.bytes, bytePointer.offset, format, endian == BIG_ENDIAN ? 1 : 0);
+			#else
+			NativeCFFI.lime_image_data_util_set_pixels(image, rect, bytePointer.bytes, bytePointer.offset, format, endian == BIG_ENDIAN ? 1 : 0);
+			#end
+		}
 		else
 		#end
 		{
@@ -1400,8 +1519,15 @@ class ImageDataUtil
 		var hits = 0;
 
 		#if (lime_cffi && !disable_cffi && !macro)
-		if (CFFI.enabled) hits = NativeCFFI.lime_image_data_util_threshold(image, sourceImage, sourceRect, destPoint, _operation, (_threshold >> 16) & 0xFFFF,
-			(_threshold) & 0xFFFF, (_color >> 16) & 0xFFFF, (_color) & 0xFFFF, (_mask >> 16) & 0xFFFF, (_mask) & 0xFFFF, copySource);
+		if (CFFI.enabled)
+		{
+			#if (cpp && !cppia && !lime_disable_flat_cffi)
+			hits = NativeImageDataUtil.threshold(image, sourceImage, sourceRect, destPoint, _operation, _threshold, _color, _mask, copySource);
+			#else
+			hits = NativeCFFI.lime_image_data_util_threshold(image, sourceImage, sourceRect, destPoint, _operation, (_threshold >> 16) & 0xFFFF,
+				(_threshold) & 0xFFFF, (_color >> 16) & 0xFFFF, (_color) & 0xFFFF, (_mask >> 16) & 0xFFFF, (_mask) & 0xFFFF, copySource);
+			#end
+		}
 		else
 		#end
 		{
@@ -1474,7 +1600,14 @@ class ImageDataUtil
 		if (data == null) return;
 
 		#if (lime_cffi && !disable_cffi && !macro)
-		if (CFFI.enabled) NativeCFFI.lime_image_data_util_unmultiply_alpha(image);
+		if (CFFI.enabled)
+		{
+			#if (cpp && !cppia && !lime_disable_flat_cffi)
+			NativeImageDataUtil.unmultiplyAlpha(image);
+			#else
+			NativeCFFI.lime_image_data_util_unmultiply_alpha(image);
+			#end
+		}
 		else
 		#end
 		{
