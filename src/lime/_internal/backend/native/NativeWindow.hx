@@ -724,7 +724,7 @@ class NativeWindow
 	private static function restoreCurrentContext(application:Application, except:Window):Void
 	{
 		var window = hasOpenGLContext(rendering, except) ? rendering : getMainOpenGLWindow(application, except);
-		if (window != null) window.__backend.contextMakeCurrent();
+		if (window != null) (window.__backend :  NativeWindow).contextMakeCurrent();
 	}
 
 	private static function isSoftwareRenderer(renderer:String):Bool
@@ -743,7 +743,7 @@ class NativeWindow
 
 	private static function hasOpenGLContext(window:Window, except:Window):Bool
 	{
-		return window != null && window != except && window.__backend.handle != null && window.context != null
+		return window != null && window != except && (window.__backend : NativeWindow).handle != null && window.context != null
 			&& (window.context.type == OPENGL || window.context.type == OPENGLES);
 	}
 
